@@ -1,0 +1,3 @@
+*.osm.pbf
+*.trilhos
+__pycache__/

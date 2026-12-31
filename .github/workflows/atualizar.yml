@@ -1,0 +1,67 @@
+# Toda segunda-feira, extrai as ferrovias do OpenStreetMap atual e publica em "Releases".
+# Para rodar na hora: aba Actions > Atualizar ferrovias > Run workflow.
+name: Atualizar ferrovias
+
+on:
+  schedule:
+    - cron: '17 7 * * 1' # segunda-feira, 4h17 em Brasília
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [gerar.py, .github/workflows/atualizar.yml]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: atualizar
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Baixar o OpenStreetMap do Brasil
+        run: |
+          base=https://download.geofabrik.de/south-america
+          for url in "$base/brazil/brazil-latest.osm.pbf" "$base/brazil-latest.osm.pbf"; do
+            curl -fL --retry 3 --no-progress-meter -o "$RUNNER_TEMP/brasil.osm.pbf" "$url" && break
+          done
+
+      - name: Extrair as ferrovias
+        run: |
+          pip install osmium
+          python -m unittest
+          python gerar.py "$RUNNER_TEMP/brasil.osm.pbf" --regiao "Brasil"
+
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          data=$(python -c "import json; print(json.load(open('versao-v2.json'))['data'])")
+          if gh release view "dados-$data" > /dev/null 2>&1; then
+            gh release upload "dados-$data" ferrovias-v2.trilhos versao-v2.json --clobber
+          else
+            gh release create "dados-$data" ferrovias-v2.trilhos versao-v2.json --latest \
+              --title "Ferrovias do Brasil, $data" \
+              --notes "Dados dos colaboradores do OpenStreetMap, sob a licença ODbL 1.0."
+          fi
+          # Ficam só as cinco últimas.
+          gh release list --limit 50 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[5:][].tagName' |
+            while read -r antiga; do gh release delete "$antiga" --cleanup-tag --yes; done
+
+      # O resumo guardado serve de comparação na semana seguinte. E o GitHub desliga
+      # agendamentos de repositório público que passa 60 dias sem nenhuma alteração.
+      - name: Guardar o resumo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add versao-v2.json
+          git diff --cached --quiet || git commit -m "Ferrovias de $(date +%F)"
+          git push
