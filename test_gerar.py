@@ -16,6 +16,8 @@ MAPA = """<?xml version="1.0"?><osm version="0.6">
 <way id="4"><nd ref="3"/><nd ref="20"/>{t}<tag k="service" v="siding"/></way>
 <way id="5"><nd ref="1"/><nd ref="999"/><nd ref="21"/><nd ref="22"/><tag k="railway" v="abandoned"/></way>
 <way id="6"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/></way>
+<relation id="7"><member type="way" ref="1" role=""/><member type="way" ref="2" role=""/><member type="way" ref="3" role=""/><member type="way" ref="5" role=""/><tag k="type" v="route"/><tag k="route" v="railway"/><tag k="ref" v="EF-116"/><tag k="name" v="Linha Comprida"/></relation>
+<relation id="8"><member type="way" ref="5" role=""/><member type="way" ref="6" role=""/><tag k="type" v="route"/><tag k="route" v="tracks"/><tag k="name" v="Ramal Curto"/></relation>
 </osm>"""
 
 
@@ -44,9 +46,14 @@ class Geracao(unittest.TestCase):
         linhas = self.dados["niveis"]["detalhe"]["linhas"]
         troncos = [x for x in linhas if self.textos[x[3]] == "Tronco"]
         self.assertEqual(len(troncos), 2)  # as duas vias da via dupla, cada uma inteira
-        self.assertEqual([x[2] for x in linhas if self.textos[x[3]] == ""], [1, 0])
+        self.assertEqual([x[2] for x in linhas if self.textos[x[3]] == ""], [1])
         self.assertEqual(self.textos[troncos[0][6]], "1000;1600")
         self.assertEqual(self.textos[troncos[0][5]], "MRS / VLI")
+
+    def test_nome_e_codigo_que_so_a_rota_tem(self):
+        linhas = {self.textos[x[3]]: self.textos[x[4]] for x in self.dados["niveis"]["detalhe"]["linhas"]}
+        # A via 5 está nas duas rotas: fica com o nome da mais curta e com o único código que há.
+        self.assertEqual(linhas, {"Tronco": "EF-116", "Ramal Curto": "EF-116", "": ""})
 
     def test_via_dupla_vira_um_traco_de_longe(self):
         for nivel in ("geral", "medio"):
@@ -67,6 +74,48 @@ class Conferencia(unittest.TestCase):
         g.conferir({"km": [95, 0]}, {"km": [80, 20]})
         with self.assertRaises(SystemExit):
             g.conferir({"km": [60, 20]}, {"km": [80, 20]})
+
+
+class NomesECodigos(unittest.TestCase):
+    def nome(self, rotas=(), **tags):
+        return g.nome_da_linha({k.replace("_", ":"): v for k, v in tags.items()}, rotas)
+
+    def test_nome_da_propria_via(self):
+        rota = {"nome": "Linha do Centro", "codigos": []}
+        self.assertEqual(self.nome([rota], name="Ferrovia do Aço"), "Ferrovia do Aço")
+        self.assertEqual(self.nome([rota], name="Ponte Seca"), "Linha do Centro")
+        self.assertEqual(self.nome([rota], name="Via A"), "Linha do Centro")
+        self.assertEqual(self.nome([rota], name="Linha Férrea Abandonada"), "Linha do Centro")
+        self.assertEqual(self.nome([rota]), "Linha do Centro")
+        self.assertEqual(self.nome(ref="Ramal de Passos"), "Ramal de Passos")
+        self.assertEqual(self.nome(name="Contorno Ferroviário"), "Contorno Ferroviário")
+
+    def test_leito_que_virou_rua(self):
+        self.assertEqual(self.nome(highway="residential", name="Rua Beira Linha"), "")
+        self.assertEqual(self.nome(highway="residential", name="Bela Vista"), "")
+        self.assertEqual(self.nome(highway="track", name="Antigo leito da E. F. Sorocabana"),
+                         "Antigo leito da E. F. Sorocabana")
+        self.assertEqual(self.nome(highway="tertiary", name="Avenida Brasil", abandoned_name="Ramal de Jataí"),
+                         "Ramal de Jataí")
+        self.assertEqual(self.nome(highway="track", name="Estrada de Ferro Mauá"), "Estrada de Ferro Mauá")
+
+    def test_codigo(self):
+        rotas = [{"nome": "", "codigos": ["EF-265"]}, {"nome": "", "codigos": ["EF-116", "EF-265"]}]
+        self.assertEqual(g.codigo_da_linha({"ref": "EF050;EF-265"}), "EF-050 / EF-265")
+        self.assertEqual(g.codigo_da_linha({"ref": "EFVM"}, rotas), "EFVM")
+        self.assertEqual(g.codigo_da_linha({"ref": "LMG-678"}), "")
+        self.assertEqual(g.codigo_da_linha({"ref": "3B"}, rotas), "EF-116 / EF-265")
+
+    def test_rotas(self):
+        def rota(tipo, nome, **tags):
+            dados = g.dados_da_rota({"type": "route", "route": tipo, "name": nome, **tags})
+            return dados and (dados["nome"], dados["passageiros"])
+        self.assertEqual(rota("train", "Linha 7 - Rubi: Jundiaí ⇒ Brás"), ("Linha 7 - Rubi", True))
+        self.assertEqual(rota("subway", "Metrô Rio Linha 1 (Uruguai --> General Osório)"), ("Metrô Rio Linha 1", True))
+        self.assertEqual(rota("subway", "Sul: Novo Hamburgo - Mercado", network="Trensurb"), ("Trensurb", True))
+        self.assertEqual(rota("railway", "Linha Boa Vista - Guaianã"), ("Linha Boa Vista - Guaianã", False))
+        self.assertEqual(rota("railway", "Trem do Pantanal"), ("Trem do Pantanal", True))
+        self.assertIsNone(rota("bus", "Linha 107"))
 
 
 class Etiquetas(unittest.TestCase):

@@ -52,6 +52,26 @@ FUTURO = ("construction:railway", "proposed:railway", "planned:railway")
 CHAVES = ("railway",) + SEM_USO + SEM_TRILHO + FUTURO
 
 OBRA_DE_ARTE = re.compile(r"^(ponte|viaduto|pontilh[aã]o|t[uú]nel)\b", re.IGNORECASE)
+
+# Rotas do OSM que juntam as vias de uma mesma ferrovia, e as que são serviços de passageiros
+ROTAS_DE_FERROVIA = {"railway", "tracks", "historic_railway"}
+ROTAS_DE_PASSAGEIROS = {"train", "subway", "light_rail", "tram", "monorail", "funicular"}
+CODIGO = re.compile(r"^EF[- ]?(\d{3})$")
+SIGLA = re.compile(r"^EF[A-Z]{1,3}$")
+# Muito leito antigo virou rua, e muita via de pátio tem nome próprio ("Via A"): esses
+# nomes não são da ferrovia.
+NOME_DE_RUA = re.compile(
+    r"^(rua|r\.|avenida|av\.?|rodovia|rod\.|estrada (?!de ferro|f[eé]rrea)|estr\.|travessa|alameda|"
+    r"pra[çc]a|viela|beco|vicinal|acesso|anel vi|contorno (?!ferro)|largo|ladeira|servid[aã]o|passagem|"
+    r"caminho|marginal|ciclovia|corredor brt|boulevard|parque|passarela|cal[çc]ad|esta[çc][aã]o)\b",
+    re.IGNORECASE)
+NOME_DE_VIA = re.compile(r"^(via|plataforma) \w{1,2}\b", re.IGNORECASE)
+NOME_GENERICO = re.compile(
+    r"^((antig[oa]|leito|linha|via|d[aeo]) )*(estrada de ferro|linha f[eé]rrea|via f[eé]rrea|ferrovia|"
+    r"linha do trem|trilhos?)( (abandonad|desativad|antig)[ao])?$", re.IGNORECASE)
+PALAVRA_DE_FERROVIA = re.compile(
+    r"ferrov|ferro\b|f[eé]rrea|\be\.? ?f\.? |ramal|\blinha\b|trilh|\btrem\b|trens|\bleito|mog[iy]ana|"
+    r"sorocabana|leopoldina|companhia|\bcia\b|\bvlt\b|metr[oô]|bonde|variante", re.IGNORECASE)
 PREFIXO_ESTACAO = re.compile(r"^estacao (ferroviaria |rodoferroviaria |de metro |do metro )?(d[aeo]s? )?")
 
 METROS_POR_GRAU = 111_320.0
@@ -165,20 +185,79 @@ def velocidade(tags):
     return achado.group(1) + (" mph" if achado.group(2) else " km/h")
 
 
-def nome_da_linha(tags):
-    nome = limpar(tags.get("name"))
-    return "" if OBRA_DE_ARTE.match(nome) else nome
+def e_nome_de_ferrovia(nome, na_rua=False):
+    """`na_rua`: a via também é rua ou estrada, então o nome costuma ser o dela."""
+    if not nome or any(r.match(nome) for r in (OBRA_DE_ARTE, NOME_DE_RUA, NOME_DE_VIA, NOME_GENERICO)):
+        return False
+    return not na_rua or bool(PALAVRA_DE_FERROVIA.search(nome))
 
 
-def atributos(tags):
-    return (nome_da_linha(tags), limpar(tags.get("ref")), limpar(tags.get("operator")),
+def codigos(ref):
+    """'EF-050;LMG-678' -> ['EF-050']. Só código de ferrovia; o de rodovia fica de fora."""
+    achados = []
+    for parte in re.split(r"[;/]", ref or ""):
+        numero = CODIGO.match(parte.strip())
+        codigo = f"EF-{numero.group(1)}" if numero else parte.strip()
+        if (numero or SIGLA.match(codigo)) and codigo not in achados:
+            achados.append(codigo)
+    return achados
+
+
+def nome_da_linha(tags, rotas=()):
+    """Nome da ferrovia: o da própria via ou, se faltar, o da menor rota que passa por ela."""
+    ref = tags.get("ref", "").split(";")[0]
+    if len(ref) <= 6 or not PALAVRA_DE_FERROVIA.search(ref):
+        ref = ""  # às vezes o nome do ramal está no lugar do código
+    na_rua = "highway" in tags
+    for nome in (tags.get("name"), tags.get("abandoned:name"), tags.get("railway:name"), ref,
+                 tags.get("official_name")):
+        nome = limpar(nome)
+        if e_nome_de_ferrovia(nome, na_rua):
+            return nome
+    return next((r["nome"] for r in rotas if e_nome_de_ferrovia(r["nome"])), "")
+
+
+def codigo_da_linha(tags, rotas=()):
+    achados = codigos(tags.get("ref")) or codigos(tags.get("railway:ref"))
+    if not achados:
+        achados = list(dict.fromkeys(c for r in rotas for c in r["codigos"]))[:2]
+    return " / ".join(sorted(achados))
+
+
+def atributos(tags, rotas=()):
+    return (nome_da_linha(tags, rotas), codigo_da_linha(tags, rotas), limpar(tags.get("operator")),
             bitola(tags), eletrificacao(tags), velocidade(tags), uso(tags))
+
+
+def dados_da_rota(tags):
+    """Nome e códigos de uma relação route=*, ou None se ela não for de ferrovia."""
+    tipo = tags.get("route")
+    if tags.get("type") != "route" or tipo not in ROTAS_DE_FERROVIA | ROTAS_DE_PASSAGEIROS:
+        return None
+    nome = re.sub(r" - duplicate$", "", limpar(tags.get("name")))
+    passageiros = tipo in ROTAS_DE_PASSAGEIROS or \
+        bool(re.match(r"(trem|trens|expresso|serra verde|maria fuma[çc]a)\b", nome, re.IGNORECASE))
+    if tipo in ROTAS_DE_PASSAGEIROS:
+        # 'Linha 7 - Rubi: Jundiaí ⇒ Brás' -> 'Linha 7 - Rubi'
+        nome = re.split(r"\s*[:(]\s*", nome)[0]
+        nome = re.sub(r"\s*(-->|=>|->|→|⇒)\s*", " - ", nome)
+        nome = re.sub(r"^trem de passageiros d[aeo] ", "", nome, flags=re.IGNORECASE)
+        if nome.lower() in ("norte", "sul", "leste", "oeste"):
+            nome = limpar(tags.get("network"))
+    return {"nome": nome, "codigos": codigos(tags.get("ref")), "passageiros": passageiros}
 
 
 # --------------------------------------------------------------------- leitura
 
 def ler(caminho):
-    """Lê o extrato em duas passagens, guardando na memória só o que é ferrovia."""
+    """Lê o extrato em três passagens, guardando na memória só o que é ferrovia."""
+    rotas = []
+    for obj in osmium.FileProcessor(str(caminho), osmium.osm.RELATION) \
+            .with_filter(osmium.filter.KeyFilter("route")):
+        rota = dados_da_rota({t.k: t.v for t in obj.tags})
+        if rota:
+            rotas.append((rota, {m.ref for m in obj.members if m.type == "w"}))
+
     vias, pontos, areas, posicoes = [], [], [], []
     filtro = osmium.filter.KeyFilter(*CHAVES, "historic")
     tipos = osmium.osm.NODE | osmium.osm.WAY
@@ -229,7 +308,22 @@ def ler(caminho):
         vizinhas = (q for dy in (-1, 0, 1) for dx in (-1, 0, 1) for q in perto.get((y + dy, x + dx), ()))
         if all(distancia((p[4], p[5]), q) > 250 for q in vizinhas):
             pontos.append(p)
-    return vias, pontos, coordenadas
+    return vias, pontos, coordenadas, rotas_por_via(rotas, vias, coordenadas)
+
+
+def rotas_por_via(rotas, vias, coordenadas):
+    """
+    Via -> rotas que passam por ela. Primeiro as de ferrovia, depois as de passageiros; entre
+    iguais, a mais curta, que é a mais específica ('Ramal de Suzano' antes de 'EF-116').
+    """
+    metros = {v[0]: comprimento([coordenadas[n] for n in v[3] if n in coordenadas]) for v in vias}
+    indice = defaultdict(list)
+    for rota, membros in sorted(
+            rotas, key=lambda r: (r[0]["passageiros"], sum(metros.get(m, 0) for m in r[1]), r[0]["nome"])):
+        for m in membros:
+            if m in metros:
+                indice[m].append(rota)
+    return indice
 
 
 def data_do_extrato(caminho):
@@ -297,6 +391,22 @@ def codificar(pontos):
             saida.append(chr(valor + 63))
         lat0, lon0 = lat1, lon1
     return "".join(saida)
+
+
+def decodificar(texto):
+    pontos, valores, valor, passo = [], [], 0, 0
+    for letra in texto:
+        n = ord(letra) - 63
+        valor |= (n & 0x1F) << passo
+        passo += 5
+        if n < 0x20:
+            valores.append(~(valor >> 1) if valor & 1 else valor >> 1)
+            valor = passo = 0
+    lat = lon = 0
+    for dlat, dlon in zip(valores[::2], valores[1::2]):
+        lat, lon = lat + dlat, lon + dlon
+        pontos.append((lat / 1e5, lon / 1e5))
+    return pontos
 
 
 def partes_com_coordenada(nos, coordenadas):
@@ -427,11 +537,11 @@ def grade(linhas, celula):
     return {c: sorted(v) for c, v in sorted(indice.items())}
 
 
-def nivel_detalhe(vias, coordenadas, textos):
+def nivel_detalhe(vias, coordenadas, textos, rotas):
     grupos = defaultdict(list)
     for ident, classe, tags, nos in vias:
         for parte in partes_com_coordenada(nos, coordenadas):
-            grupos[(classe, atributos(tags))].append(((len(parte), ident), parte))
+            grupos[(classe, atributos(tags, rotas.get(ident, ())))].append(((len(parte), ident), parte))
     linhas, geometrias = [], []
     for (classe, attr), partes in grupos.items():
         for (_, ident), nos in encadear(partes, coordenadas):
@@ -510,7 +620,7 @@ def montar_pontos(pontos, vias, coordenadas, textos):
 
 
 def gerar(caminho, regiao, demonstracao=False, data=None):
-    vias, pontos, coordenadas = ler(caminho)
+    vias, pontos, coordenadas, rotas = ler(caminho)
     vias = [v for v in vias if any(True for _ in partes_com_coordenada(v[3], coordenadas))]
     if not vias:
         sys.exit("Nenhuma ferrovia encontrada nesse arquivo.")
@@ -521,7 +631,7 @@ def gerar(caminho, regiao, demonstracao=False, data=None):
         "geral": nivel_resumido(vias, coordenadas, textos, 300, 1000, 5,
                                 todas - {METRO, VLT}),
         "medio": nivel_resumido(vias, coordenadas, textos, 40, 200, 0.5, todas),
-        "detalhe": nivel_detalhe(vias, coordenadas, textos),
+        "detalhe": nivel_detalhe(vias, coordenadas, textos, rotas),
     }
     usados = [coordenadas[n] for v in vias for n in v[3] if n in coordenadas]
     lats, lons = [p[0] for p in usados], [p[1] for p in usados]
@@ -542,6 +652,16 @@ def gerar(caminho, regiao, demonstracao=False, data=None):
         "pontos": montar_pontos(pontos, vias, coordenadas, textos),
         "textos": textos.lista,
     }
+
+
+def cobertura(dados):
+    """Quanto da rede em operação tem nome e código, para acompanhar pelo registro."""
+    linhas = [x for x in dados["niveis"]["detalhe"]["linhas"] if x[1] == OPERACAO and not x[2]]
+    metros = [comprimento(decodificar(x[10])) for x in linhas]
+    total = sum(metros) or 1
+    parte = lambda serve: 100 * sum(m for x, m in zip(linhas, metros) if serve(x)) / total
+    return (f"em operação: {parte(lambda x: x[3]):.0f}% com nome, {parte(lambda x: x[4]):.0f}% com código, "
+            f"{parte(lambda x: not x[3] and not x[4]):.0f}% sem nenhum")
 
 
 def conferir(novo, anterior):
@@ -573,6 +693,7 @@ def main():
     for nome, nivel in dados["niveis"].items():
         print(f"  nível {nome:<16}{len(nivel['linhas']):>10} linhas")
     print(f"  {'estações e outros':<22}{len(dados['pontos']):>10}")
+    print("  " + cobertura(dados))
 
     args.pasta.mkdir(parents=True, exist_ok=True)
     saida = args.pasta / f"ferrovias-v{VERSAO}.trilhos"

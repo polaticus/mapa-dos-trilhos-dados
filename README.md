@@ -13,7 +13,7 @@ Corrija direto em <https://www.openstreetmap.org>. A correção chega aqui na at
 
 ## Como funciona
 
-O GitHub baixa o extrato do Brasil publicado pela [Geofabrik](https://download.geofabrik.de/south-america/brazil.html) e roda o `gerar.py`, que separa as ferrovias, emenda os trechos e simplifica o traçado para três faixas de zoom. Se a malha encolher mais de 10% de uma vez, ele não publica, porque é sinal de arquivo incompleto.
+O GitHub baixa o extrato do Brasil publicado pela [Geofabrik](https://download.geofabrik.de/south-america/brazil.html) e roda o `gerar.py`, que separa as ferrovias, emenda os trechos e simplifica o traçado para três faixas de zoom. O nome e o código (EF-xxx) vêm da própria via ou, se faltarem nela, da rota ferroviária do OpenStreetMap que passa por ali; nomes de rua e códigos de rodovia em leitos antigos ficam de fora. Se a malha encolher mais de 10% de uma vez, ele não publica, porque é sinal de arquivo incompleto.
 
 Para gerar no seu computador:
 
